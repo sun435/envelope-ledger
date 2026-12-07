@@ -2860,4 +2860,171 @@ boot();
 .zseg{display:inline-flex;gap:6px;margin-left:10px;vertical-align:middle}
 .zseg button{font-family:var(--serif);font-weight:600;font-size:14px;padding:4px 14px;border-radius:999px;box-shadow:0 0 0 1px var(--line,rgba(0,0,0,.15));color:var(--ink)}
 .zseg button.on{background:var(--ink);color:var(--paper,#fff)}
+</style><script>
+/* v48 收入来源 + 总账：钱从哪来、花到了哪 */
+const DEFAULT_SRC=[{id:"s_tuition",name:"学费",group:"父母"},{id:"s_living",name:"生活费",group:"父母"},{id:"s_grant",name:"助学金",group:""},{id:"s_self",name:"自己的钱",group:""},{id:"s_other",name:"其他",group:""}];
+const SRC={list:clone(DEFAULT_SRC),loaded:false};
+S.bm=S.bm||"flow";S.zr=S.zr||"cyc";S.zOpen={};S.zConfirm=null;
+const srcList=()=>SRC.list;
+const srcById=id=>SRC.list.find(s=>s.id===id);
+const srcLabel=s=>s?(s.group?s.group+"·"+s.name:s.name):"未标来源";
+async function saveSrc(){if(db){try{await db.doc("state/sources").set({list:clone(SRC.list)});return true}catch(e){toast("来源没保存上，请再试一次");return false}}return true}
+(function hookSrc(){let n=0;const t=setInterval(()=>{if(db&&db.doc){clearInterval(t);db.doc("state/sources").onSnapshot(s=>{const d=s.exists?s.data():null;if(d&&Array.isArray(d.list))SRC.list=d.list;SRC.loaded=true;render()},()=>{})}else if(dbState==="off"||++n>200)clearInterval(t)},50)})();
+/* 没标来源的旧收入：按信封猜一个（只是显示，标上「猜」） */
+function guessSrc(r){const p=part(r.part),note=String(r.note||"");let id="s_other";
+  if(/助学|补助/.test(note))id="s_grant";
+  else if(p&&(p.id==="subsidy"||/补助|助学/.test(p.name)))id="s_grant";
+  else if(p&&(/SELF|自己/i.test(p.name)))id=/补贴/.test(note)?"s_other":"s_self";
+  else if(p&&!p.outside&&!isInbox(p))id="s_living";
+  return srcById(id)?id:""}
+const srcOf=r=>r.source!==undefined?r.source:guessSrc(r);
+const srcGuessed=r=>r.source===undefined;
+function defaultSrc(pid){const r=sorted(S.records.filter(x=>x.kind==="in"&&x.part===pid&&x.source!==undefined))[0];return r?r.source:guessSrc({part:pid})}
+
+/* 记收入：多一行「来源」 */
+const _zlAddSheet=addSheet;
+addSheet=function(){const f=S.form;
+  if(f&&f.kind==="in"&&!f.srcSet){const o=f.orig;f.source=o&&o.kind==="in"&&o.part===f.part&&o.source!==undefined?o.source:defaultSrc(f.part)}
+  let h=_zlAddSheet();
+  if(f&&f.kind==="in"){const row=`<div class="xirow zl-srow"><span class="xilb">来源</span><div class="xgrid">${srcList().map(s=>`<button class="xch sm ${f.source===s.id?"on":""}" data-act="zl-fsrc" data-v="${esc(s.id)}">${esc(srcLabel(s))}</button>`).join("")}</div></div>`;
+    h=h.replace('<div class="xps',row+'<div class="xps')}
+  return h};
+const _zlAdd=addRecord,_zlUpd=updateRecord;
+const withSrc=rec=>rec&&rec.kind==="in"&&S.form&&S.form.kind==="in"?{...rec,source:S.form.source||""}:rec;
+addRecord=rec=>_zlAdd(withSrc(rec));
+updateRecord=(id,rec)=>{if(rec&&rec.kind==="in"&&!(S.form&&S.form.kind==="in")){const o=S.records.find(x=>x.id===id);if(o&&o.source!==undefined&&rec.source===undefined)rec={...rec,source:o.source}}return _zlUpd(id,withSrc(rec))};
+
+/* 记录详情：收入显示来源 */
+const _zlRecSheet=recSheet;
+recSheet=function(){const r=S.records.find(x=>x.id===S.sheet.id),h=_zlRecSheet();if(!r||r.kind!=="in")return h;
+  return h.replace('<button class="editbtn"',`<div class="kv zl-kv"><span>来源</span><span>${esc(srcLabel(srcById(srcOf(r))))}${srcGuessed(r)?" <i class=\"zl-g\">猜的，点编辑改</i>":""}</span></div><button class="editbtn"`)};
+
+/* 设置：收入来源入口 */
+const _zlSettings=settingsSheet;
+settingsSheet=function(){return _zlSettings().replace('<div class="g-cap">其他</div>',`<div class="g-cap">收入来源</div><div class="g-sec"><button class="g-row g-link" data-act="zl-src"><span class="g-l">管理来源</span><span class="g-v">${srcList().length} 个</span>${typeof CHEV_R!=="undefined"?CHEV_R:""}</button></div><div class="g-cap">其他</div>`)};
+
+/* 来源管理 */
+function srcSheet(){const used=id=>S.records.filter(r=>r.kind==="in"&&srcOf(r)===id).length;
+  return `<div class="sh-head"><h3>收入来源</h3>${closeBtn()}</div>
+  <p class="zl-tip">分组可以不填。同一个分组的来源，在总账里会多一行合计，比如「父母」。</p>
+  <div class="g-sec note">${srcList().map((s,i)=>{const n=used(s.id),cf=S.zConfirm===s.id;return `<div class="g-row zl-srcrow"><input class="g-in zl-grp" id="zs-g-${i}" data-zs="${i}" data-f="group" value="${esc(s.group||"")}" placeholder="分组" aria-label="分组"><input class="g-in left" id="zs-n-${i}" data-zs="${i}" data-f="name" value="${esc(s.name)}" aria-label="来源名称"><span class="zl-n">${n} 笔</span><button class="g-x ${cf?"warn":""}" data-act="zl-sdel" data-v="${esc(s.id)}" aria-label="删除${esc(s.name)}">${cf?(n?"删除，"+n+" 笔变成未标":"删除"):"×"}</button></div>`}).join("")}
+  <button class="g-row g-add" data-act="zl-snew">添加来源</button></div>`}
+const _zlSheetHTML=sheetHTML;
+sheetHTML=function(){if(S.sheet&&S.sheet.type==="src")return `<div class="scrim" data-act="close-bg"><div class="sheet journal" role="dialog" aria-modal="true"><div class="grab"></div>${srcSheet()}</div></div>`;return _zlSheetHTML()};
+document.addEventListener("change",async ev=>{const el=ev.target;if(!el||el.dataset.zs==null)return;const i=+el.dataset.zs,s=SRC.list[i];if(!s)return;
+  const v=String(el.value).trim();if(el.dataset.f==="name"&&!v){el.value=s.name;return toast("名称不能为空")}
+  const prev=clone(SRC.list);s[el.dataset.f]=v;if(!(await saveSrc()))SRC.list=prev;render()},true);
+
+/* 总账 */
+function zlRanges(){const ys=[...new Set(S.records.filter(r=>r.kind==="in"||r.kind==="out").map(r=>String(r.date).slice(0,4)).filter(y=>/^\d{4}$/.test(y)&&y>"1900"))].sort().reverse();
+  return [["cyc",S.config.cycle.name||"本周期"],...ys.map(y=>["y"+y,y+" 年"]),["all","全部"]]}
+function zlIn(r,k){const d=String(r.date||"");if(k==="all")return true;if(k[0]==="y")return d.slice(0,4)===k.slice(1);return cycleMonths().includes(d.slice(0,7))}
+const zlBar=(v,max,cls)=>`<span class="zl-bar ${cls||""}"><i style="width:${max>0?Math.max(1.5,Math.min(100,v/max*100)).toFixed(1):0}%"></i></span>`;
+const zlPct=(v,t)=>t>0?Math.round(v/t*100)+"%":"";
+function zlRecRows(rs,sub){return `<div class="zl-recs">${sorted(rs).map(r=>`<button class="zl-rec" data-act="rec" data-id="${esc(r.id)}"><span class="zl-rd">${esc(String(r.date).slice(5).replace("-","/"))}</span><span class="zl-rt">${esc(sub(r))}</span><span class="zl-ra ${r.kind==="in"?"pos":""}">${r.kind==="in"?"+":"−"}${fmt(r.amount)}</span></button>`).join("")}</div>`}
+function vLedger(){
+  const rg=zlRanges(),k=rg.some(x=>x[0]===S.zr)?S.zr:"cyc",lab=(rg.find(x=>x[0]===k)||[])[1];
+  const recs=S.records.filter(r=>(r.kind==="in"||r.kind==="out")&&zlIn(r,k)),ins=recs.filter(r=>r.kind==="in"),outs=recs.filter(r=>r.kind==="out");
+  const tin=sum(ins),tout=sum(outs),op=S.zOpen,tg=key=>`data-act="zl-open" data-v="${esc(key)}" aria-expanded="${op[key]?"true":"false"}"`;
+  /* 来源 */
+  const bySrc={};for(const r of ins){const id=srcOf(r);(bySrc[id]||(bySrc[id]=[])).push(r)}
+  const sRows=[],groups=[];for(const s of srcList()){if(s.group&&!groups.includes(s.group))groups.push(s.group)}
+  const srcRow=(id,name,rs,indent)=>{const v=sum(rs),key="s:"+id,gs=rs.filter(srcGuessed).length;return `<button class="zl-row ${indent?"zl-ind":""}" ${tg(key)}><span class="zl-nm">${esc(name)}${gs?`<em class="zl-g">${gs} 笔是猜的</em>`:""}</span><span class="zl-v pos">${fmt(v)}</span>${zlBar(v,tin,"g")}</button>${op[key]?zlRecRows(rs,r=>{const p=part(r.part);return [p?p.name:"",accName(r.account),r.note].filter(Boolean).join(" · ")+(srcGuessed(r)?" · 猜的":"")}):""}`};
+  for(const g of groups){const ss=srcList().filter(s=>s.group===g),all=ss.flatMap(s=>bySrc[s.id]||[]);if(!all.length)continue;
+    sRows.push(`<div class="zl-grp-h"><b>${esc(g)}合计</b><span class="num">${fmt(sum(all))}</span><small>${zlPct(sum(all),tin)}</small></div>`);
+    for(const s of ss)if((bySrc[s.id]||[]).length)sRows.push(srcRow(s.id,s.name,bySrc[s.id],true))}
+  for(const s of srcList())if(!s.group&&(bySrc[s.id]||[]).length)sRows.push(srcRow(s.id,s.name,bySrc[s.id]));
+  const unk=Object.keys(bySrc).filter(id=>!srcById(id)).flatMap(id=>bySrc[id]);if(unk.length)sRows.push(srcRow("_none","未标来源",unk));
+  /* 去向 */
+  const byPart={};for(const r of outs){(byPart[r.part]||(byPart[r.part]=[])).push(r)}
+  const pList=Object.entries(byPart).map(([pid,rs])=>({p:part(pid),pid,rs,v:sum(rs)})).sort((a,b)=>b.v-a.v);
+  const pRows=pList.map(({p,pid,rs,v})=>{const key="p:"+pid;let inner="";
+    if(op[key]){const byIt={};for(const r of rs){const id=r.item||"";(byIt[id]||(byIt[id]=[])).push(r)}
+      inner=`<div class="zl-sub">${Object.entries(byIt).map(([id,irs])=>({id,irs,v:sum(irs),it:p&&(p.items||[]).find(i=>i.id===id)})).sort((a,b)=>b.v-a.v).map(({id,irs,v:iv,it})=>{const ik="i:"+pid+":"+id;
+        return `<button class="zl-row zl-ind" ${tg(ik)}><span class="zl-nm">${esc(it?it.name:"没选项目")}<em class="zl-c">${irs.length} 笔</em></span><span class="zl-v">${fmt(iv)}</span>${zlBar(iv,v,"")}<small class="zl-pc">${zlPct(iv,v)}</small></button>${op[ik]?zlRecRows(irs,r=>{const s=it&&r.sub&&it.subs?it.subs.find(x=>x.id===r.sub):null;return [s?s.name:"",accName(r.account),r.note].filter(Boolean).join(" · ")||"—"}):""}`}).join("")}</div>`}
+    return `<div class="zl-pblk" style="${cvar(p)}"><button class="zl-row" ${tg(key)}><span class="zl-nm"><i class="zl-dot"></i>${esc(p?p.name:"已删除的信封")}</span><span class="zl-v">${fmt(v)}</span>${zlBar(v,tout,"c")}<small class="zl-pc">${zlPct(v,tout)}</small></button>${inner}</div>`}).join("");
+  /* 每个月 */
+  const ms=[...new Set(recs.map(r=>String(r.date).slice(0,7)))].filter(m=>/^\d{4}-\d{2}$/.test(m)).sort();
+  if(k==="cyc")for(const m of cycleMonths())if(!ms.includes(m))ms.push(m);ms.sort();
+  const mv=ms.map(m=>{const rs=recs.filter(r=>String(r.date).slice(0,7)===m);return {m,i:sum(rs.filter(r=>r.kind==="in")),o:sum(rs.filter(r=>r.kind==="out"))}});
+  const mmax=Math.max(0,...mv.map(x=>Math.max(x.i,x.o)));
+  const multiY=new Set(ms.map(m=>m.slice(0,4))).size>1;
+  const mRows=mv.map(x=>`<div class="zl-mrow"><span class="zl-ml">${multiY?x.m.slice(2,4)+"年":""}${ml(x.m)}</span><span class="zl-mb">${zlBar(x.i,mmax,"g")}${zlBar(x.o,mmax,"o")}</span><span class="zl-mv"><b class="pos">${x.i?"+"+fmt(x.i):""}</b><b>${x.o?"−"+fmt(x.o):""}</b></span></div>`).join("");
+  /* 对一下 */
+  let check="";if(k==="all"){const bal=r2(S.config.accounts.reduce((a,x)=>a+acctFlow(x).net,0)),left=r2(tin-tout),df=r2(bal-left);
+    check=`<section class="zl-sec"><h4>对一下</h4><div class="kv"><span>收入 − 支出</span><span class="num">${fmt(left)}</span></div><div class="kv"><span>所有账户余额加起来</span><span class="num">${fmt(bal)}</span></div><p class="zl-tip">${Math.abs(df)<.005?"两个数一样，账记全了。":"差 "+fmt(Math.abs(df))+"：通常是有收入或支出没选账户，或者转账转到了账户列表以外。"}</p></section>`}
+  return `<div class="zl">
+  <label class="bl-m zl-rg"><b>${esc(lab)}</b><u>▾</u><select id="zl-r" aria-label="选范围">${rg.map(([v,t])=>`<option value="${v}" ${v===k?"selected":""}>${esc(t)}</option>`).join("")}</select></label>
+  <div class="bl-sum"><span><i>拿到</i><b class="pos">${fmt(tin)}</b></span><span><i>花掉</i><b>${fmt(tout)}</b></span><span><i>结余</i><b class="${tin-tout<0?"neg":""}">${fmt(tin-tout)}</b></span></div>
+  <section class="zl-sec"><h4>钱从哪来<button class="zl-mg" data-act="zl-src">管理来源</button></h4>${sRows.join("")||`<p class="lg-none">这段时间没有收入</p>`}</section>
+  <section class="zl-sec"><h4>花到了哪</h4>${pRows||`<p class="lg-none">这段时间没有支出</p>`}</section>
+  <section class="zl-sec"><h4>每个月进出</h4><div class="zl-leg"><span><i class="g"></i>收入</span><span><i class="o"></i>支出</span></div>${mRows||`<p class="lg-none">没有记录</p>`}</section>
+  ${check}</div>`}
+const _zlBills=vBills;
+vBills=function(){const seg=`<div class="zl-seg"><button class="${S.bm!=="sum"?"on":""}" data-act="zl-bm" data-v="flow">流水</button><button class="${S.bm==="sum"?"on":""}" data-act="zl-bm" data-v="sum">总账</button></div>`;
+  if(S.bm==="sum")return `<div class="desk">${seg}${vLedger()}</div>`;
+  return _zlBills().replace('<div class="desk">','<div class="desk">'+seg)};
+document.addEventListener("change",ev=>{if(ev.target&&ev.target.id==="zl-r"){S.zr=ev.target.value;S.zOpen={};render()}},true);
+document.addEventListener("click",async ev=>{const t=ev.target.closest("[data-act]");if(!t)return;const a=t.dataset.act;if(!a.startsWith("zl-"))return;
+  ev.stopImmediatePropagation();ev.preventDefault();const v=t.dataset.v;
+  if(a!=="zl-sdel")S.zConfirm=null;
+  if(a==="zl-bm"){S.bm=v;window.scrollTo(0,0);render()}
+  else if(a==="zl-open"){S.zOpen={...S.zOpen,[v]:!S.zOpen[v]};render()}
+  else if(a==="zl-fsrc"&&S.form){readForm();S.form.source=v;S.form.srcSet=true;render()}
+  else if(a==="zl-src"){S.sheet={type:"src",back:S.sheet};render()}
+  else if(a==="zl-snew"){const prev=clone(SRC.list);SRC.list.push({id:"s"+uid(),name:"新来源",group:""});if(!(await saveSrc()))SRC.list=prev;render();const i=SRC.list.length-1,el=document.getElementById("zs-n-"+i);if(el){el.focus();el.select()}}
+  else if(a==="zl-sdel"){if(S.zConfirm!==v){S.zConfirm=v;render();return}S.zConfirm=null;const prev=clone(SRC.list);SRC.list=SRC.list.filter(s=>s.id!==v);if(!(await saveSrc()))SRC.list=prev;else toast("已删除");render()}
+},true);
+render();
+</script>
+<style>
+.zl-seg{display:flex;gap:4px;padding:4px;margin:0 0 14px;border-radius:999px;background:var(--pp,#FCF6EA);box-shadow:0 0 0 1px var(--line);width:max-content}
+.zl-seg button{padding:6px 22px;border-radius:999px;font-family:var(--serif);font-weight:700;font-size:14px;color:var(--muted)}
+.zl-seg button.on{background:var(--ink);color:var(--bg)}
+.zl{display:flex;flex-direction:column;gap:12px}
+.zl-rg{margin-bottom:0}
+.zl-sec{padding:12px 14px 10px;border-radius:14px;background:var(--pp,#FCF6EA);box-shadow:0 0 0 1px var(--line)}
+.zl-sec h4{display:flex;align-items:center;justify-content:space-between;margin:0 0 6px;font-family:var(--serif);font-weight:900;font-size:15px;letter-spacing:.08em}
+.zl-mg{font-family:var(--body);font-weight:600;font-size:12px;letter-spacing:0;color:var(--muted);text-decoration:underline;text-underline-offset:3px}
+.zl-row{display:grid;grid-template-columns:1fr auto;grid-template-areas:"n v" "b b";align-items:center;column-gap:10px;row-gap:5px;width:100%;padding:9px 0;text-align:left;border-top:1px dashed var(--line)}
+.zl-row:has(.zl-pc){grid-template-columns:1fr auto 36px;grid-template-areas:"n v p" "b b b"}
+.zl-sec h4+.zl-row,.zl-sec h4+.zl-pblk>.zl-row,.zl-sec h4+.zl-grp-h{border-top:0}
+.zl-row.zl-ind{padding-left:14px}
+.zl-row,.zl-row:hover,.zl-row:active,.zl-row:focus{background:none;box-shadow:none;outline:none;border-radius:0}
+.zl-row:focus-visible{outline:2px solid var(--fixed);outline-offset:2px}
+.zl-srow{margin-top:8px}
+.zl-nm{grid-area:n;display:flex;align-items:center;gap:7px;font-weight:600;font-size:14px;min-width:0}
+.zl-v{grid-area:v;font-family:var(--num);font-variant-numeric:tabular-nums;font-weight:700;font-size:14.5px}
+.zl-pc{grid-area:p;text-align:right;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.zl-row .zl-bar{grid-area:b}
+.zl-bar{display:block;height:6px;border-radius:99px;background:color-mix(in srgb,var(--line) 70%,transparent);overflow:hidden}
+.zl-bar i{display:block;height:100%;border-radius:inherit;background:var(--ink)}
+.zl-bar.g i{background:var(--good)} .zl-bar.c i{background:var(--c,var(--ink))} .zl-bar.o i{background:var(--bad)}
+.zl-dot{width:9px;height:9px;border-radius:50%;background:var(--c);flex:none}
+.zl-g{font-style:normal;font-weight:500;font-size:11px;color:var(--muted);padding:1px 6px;border-radius:99px;box-shadow:0 0 0 1px var(--line)}
+.zl-c{font-style:normal;font-weight:400;font-size:12px;color:var(--muted)}
+.zl-grp-h{display:flex;align-items:baseline;gap:8px;padding:10px 0 2px;border-top:1px dashed var(--line)}
+.zl-grp-h b{font-family:var(--serif);font-weight:900;font-size:14px;flex:1}
+.zl-grp-h .num{font-weight:800;font-size:15px;color:var(--good)}
+.zl-grp-h small{font-size:12px;color:var(--muted);width:36px;text-align:right}
+.zl-sub{padding-left:4px;border-left:2px solid color-mix(in srgb,var(--c) 40%,transparent);margin:0 0 6px 4px}
+.zl-recs{display:flex;flex-direction:column;margin:0 0 8px 14px}
+.zl-rec{display:grid;grid-template-columns:44px 1fr auto;gap:8px;align-items:center;padding:6px 0;text-align:left;font-size:13px;border-top:1px dotted var(--line)}
+.zl-rd{color:var(--muted);font-variant-numeric:tabular-nums}
+.zl-rt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.zl-ra{font-family:var(--num);font-weight:700;font-variant-numeric:tabular-nums}
+.zl-leg{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-bottom:4px}
+.zl-leg i{display:inline-block;width:10px;height:6px;border-radius:9px;margin-right:5px;vertical-align:middle}
+.zl-leg i.g{background:var(--good)} .zl-leg i.o{background:var(--bad)}
+.zl-mrow{display:grid;grid-template-columns:68px 1fr 92px;gap:10px;align-items:center;padding:7px 0;border-top:1px dashed var(--line)}
+.zl-leg+.zl-mrow{border-top:0}
+.zl-ml{font-family:var(--serif);font-weight:700;font-size:13px;white-space:nowrap}
+.zl-mb{display:flex;flex-direction:column;gap:4px}
+.zl-mv{display:flex;flex-direction:column;align-items:flex-end;font-family:var(--num);font-size:12px;font-variant-numeric:tabular-nums;line-height:1.25}
+.zl-mv b{font-weight:700}
+.zl-tip{font-size:12.5px;color:var(--muted);margin:6px 2px}
+.zl-srcrow{gap:6px}
+.zl-srcrow .zl-grp{flex:0 0 64px;width:64px}
+.zl-n{flex:none;font-size:12px;color:var(--muted)}
+.zl-kv .zl-g{margin-left:6px}
 </style>
